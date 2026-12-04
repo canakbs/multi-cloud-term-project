@@ -11,9 +11,15 @@ variable "environment" {
 }
 
 variable "location" {
-  description = "Azure region supporting Static Web Apps, Container Apps, and Key Vault."
+  description = "Azure region for Resource Group, Container Apps, Log Analytics, and Key Vault."
   type        = string
-  default     = "westeurope"
+  default     = "polandcentral"
+}
+
+variable "static_web_app_location" {
+  description = "Azure region for Static Web Apps (only supported in westeurope, eastus2, westus2, centralus, eastasia)."
+  type        = string
+  default     = "eastus2"
 }
 
 variable "container_image" {
