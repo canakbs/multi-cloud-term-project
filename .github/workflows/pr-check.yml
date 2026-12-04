@@ -1,0 +1,180 @@
+name: PR Checks & Terraform Plan
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  api-and-lambda-checks:
+    name: API & Lambda Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install & test FastAPI backend
+        working-directory: app/api
+        run: |
+          pip install -r requirements-dev.txt
+          ruff check app tests
+          pytest -v
+
+      - name: Install & test AWS Lambda processor
+        working-directory: app/lambda
+        run: |
+          pip install -r requirements-dev.txt
+          ruff check handler.py build.py tests
+          PYTHONPATH=. pytest -v
+
+  frontend-checks:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install, typecheck, and build frontend
+        working-directory: app/frontend
+        env:
+          VITE_API_BASE_URL: https://example.invalid
+          VITE_AUTH_MODE: entra
+          VITE_ENTRA_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+          VITE_ENTRA_TENANT_ID: common
+        run: |
+          npm install
+          npm run typecheck
+          npm run build
+
+  docker-build-check:
+    name: Docker Image Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build API container image
+        run: docker build -t notarsiv-api:pr-check ./app/api
+
+  terraform-plan-aws:
+    name: Terraform Plan (AWS)
+    runs-on: ubuntu-latest
+    needs: [api-and-lambda-checks]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Lambda deployment zip
+        run: python app/lambda/build.py
+
+      - name: Authenticate to AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+
+      - name: Terraform fmt, init, validate & plan (AWS)
+        working-directory: infra/aws
+        env:
+          TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+        run: |
+          terraform fmt -check -recursive
+          terraform init \
+            -backend-config="bucket=${{ vars.AWS_TFSTATE_BUCKET }}" \
+            -backend-config="key=aws/terraform.tfstate" \
+            -backend-config="region=${{ vars.AWS_REGION }}"
+          terraform validate
+          terraform plan -no-color -input=false
+
+  terraform-plan-azure:
+    name: Terraform Plan (Azure)
+    runs-on: ubuntu-latest
+    needs: [api-and-lambda-checks]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to AWS via OIDC (read existing cross-cloud metadata)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Authenticate to Azure via OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+
+      - name: Resolve cross-cloud inputs and run Terraform plan (Azure)
+        working-directory: infra/azure
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_USE_AZUREAD: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_location: ${{ vars.AZURE_LOCATION }}
+          TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+          TF_VAR_entra_client_id: ${{ vars.ENTRA_CLIENT_ID }}
+          TF_VAR_entra_tenant_id: ${{ vars.ENTRA_TENANT_ID || 'common' }}
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          export TF_VAR_container_image="ghcr.io/${REPO_LOWER}/notarsiv-api:latest"
+
+          # Read existing AWS credentials from Secrets Manager if AWS stack is already provisioned
+          SECRET_JSON=$(aws secretsmanager get-secret-value \
+            --secret-id "notarsiv/prod/azure-api-aws-credentials" \
+            --query SecretString --output text 2>/dev/null || echo "")
+
+          if [ -n "$SECRET_JSON" ]; then
+            AWS_KEY_ID=$(echo "$SECRET_JSON" | jq -r '.aws_access_key_id')
+            AWS_SECRET_KEY=$(echo "$SECRET_JSON" | jq -r '.aws_secret_access_key')
+            echo "::add-mask::$AWS_KEY_ID"
+            echo "::add-mask::$AWS_SECRET_KEY"
+            export TF_VAR_aws_access_key_id="$AWS_KEY_ID"
+            export TF_VAR_aws_secret_access_key="$AWS_SECRET_KEY"
+          else
+            export TF_VAR_aws_access_key_id="placeholder-for-initial-plan"
+            export TF_VAR_aws_secret_access_key="placeholder-for-initial-plan"
+          fi
+
+          # Read existing bucket/table names from AWS remote state if available
+          BUCKET_NAME=$(aws s3api list-buckets \
+            --query "Buckets[?starts_with(Name, 'notarsiv-pdfs-')].Name | [0]" \
+            --output text 2>/dev/null || echo "")
+          if [ -z "$BUCKET_NAME" ] || [ "$BUCKET_NAME" = "None" ]; then
+            BUCKET_NAME="notarsiv-pdfs-placeholder"
+          fi
+          export TF_VAR_aws_s3_bucket_name="$BUCKET_NAME"
+          export TF_VAR_aws_dynamodb_table_name="notarsiv-notes-prod"
+
+          terraform fmt -check -recursive
+          terraform init \
+            -backend-config="resource_group_name=${{ vars.AZURE_TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.AZURE_TFSTATE_SA }}" \
+            -backend-config="container_name=${{ vars.AZURE_TFSTATE_CONTAINER }}" \
+            -backend-config="key=azure/terraform.tfstate" \
+            -backend-config="use_oidc=true" \
+            -backend-config="use_azuread_auth=true"
+          terraform validate
+          terraform plan -no-color -input=false

@@ -1,0 +1,68 @@
+services:
+  localstack:
+    image: localstack/localstack:4.0
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=s3,dynamodb
+      - DEFAULT_REGION=eu-central-1
+      - AWS_DEFAULT_REGION=eu-central-1
+    volumes:
+      - ./scripts/localstack-init.sh:/etc/localstack/init/ready.d/init-aws.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal dynamodb describe-table --table-name notarsiv-notes >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ./app/api
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      AUTH_MODE: dev
+      AWS_REGION: eu-central-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET_NAME: notarsiv-local-pdfs
+      DYNAMODB_TABLE_NAME: notarsiv-notes
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_PUBLIC_S3_ENDPOINT_URL: http://localhost:4566
+      CORS_ORIGINS: http://localhost:5173
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  lambda-local:
+    image: python:3.12-slim
+    working_dir: /workspace
+    volumes:
+      - ./app/lambda:/workspace/lambda:ro
+      - ./scripts/local_lambda_runner.py:/workspace/local_lambda_runner.py:ro
+    environment:
+      AWS_REGION: eu-central-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://localstack:4566
+      S3_BUCKET_NAME: notarsiv-local-pdfs
+      DYNAMODB_TABLE_NAME: notarsiv-notes
+    command: >
+      sh -c "pip install --no-cache-dir -q boto3==1.35.99 -r /workspace/lambda/requirements.txt &&
+             python /workspace/local_lambda_runner.py"
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./app/frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+        VITE_AUTH_MODE: dev
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
