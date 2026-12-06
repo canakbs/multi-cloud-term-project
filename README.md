@@ -1,5 +1,10 @@
 # NotArşiv — Multi-Cloud PDF Lecture Notes Archive
 
+## Demo video
+
+- **Screen Recording (8 min 05 sec):** [Watch Demo Video on Google Drive](https://drive.google.com/file/d/1IcQXc5-LzCa3s7adWZoA2aHXgomYcYH1/view?usp=drive_link)
+
+
 A small web app for keeping PDF lecture notes. You sign in with a Microsoft account (Entra ID), upload a PDF lecture note, and the app stores it in a private AWS S3 bucket, triggers an AWS Lambda function to inspect its page count and size, and records the metadata in AWS DynamoDB.
 
 It is built as a multi-cloud project for a cloud computing course, so the focus is clean cloud architecture, Infrastructure as Code, security (OIDC + Key Vault / Secrets Manager), and low/zero operating cost.
@@ -136,9 +141,7 @@ Everything below was done by hand, outside Terraform (also tracked in [docs/manu
 | Google Analytics 4 (GA4) property creation | GA4 is an external SaaS analytics platform outside Azure and AWS Terraform providers |
 | GitHub Repository Variables (`vars.*`) & public GHCR package visibility | One-time repository settings linking GitHub Actions to the OIDC role, Entra ID client ID, and GA4 Measurement ID (no secrets are stored in GitHub) |
 
-## Demo video
 
-- **Screen Recording (8 min 05 sec):** [Watch Demo Video on Google Drive](https://drive.google.com/file/d/1IcQXc5-LzCa3s7adWZoA2aHXgomYcYH1/view?usp=drive_link)
 
 ## Author
 
